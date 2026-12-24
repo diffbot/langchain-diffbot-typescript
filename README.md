@@ -23,6 +23,8 @@ This is the TypeScript sibling of the Python package [`langchain-diffbot`](https
 pnpm add @diffbot/langchain @langchain/core @diffbot/typescript
 ```
 
+`@langchain/core` 1.2.1 or later is required: earlier versions send the array results of the web search and DQL probe tools to the model as empty content.
+
 `@langchain/core` is a **peer dependency** — you install it, and only one copy of it ends up in your tree. That matters: LangChain does `instanceof` checks across package boundaries, and two copies of `@langchain/core` break them in ways that are painful to debug.
 
 `@diffbot/typescript` is a **peer dependency** too, for the same reason. This package never builds a client for you — you construct `DiffbotClient` yourself and hand it in (see below), so the SDK is something you import directly rather than an implementation detail hidden behind us. Making it a peer keeps exactly one copy of the SDK in your tree; as a plain dependency, installing your own alongside ours would resolve two.
@@ -55,14 +57,14 @@ const client = new DiffbotClient({ token: resolveTokenFromEnv() });
 const retriever = new DiffbotKnowledgeGraphRetriever({ client, k: 5 });
 
 const docs = await retriever.invoke(
-  'type:Organization industries:"Artificial Intelligence" location.city.name:"Boston"',
+  'type:Organization categories.name:"Artificial Intelligence Software" location.city.name:"Boston"',
 );
 for (const doc of docs) {
   console.log(doc.metadata.name, "—", doc.pageContent.slice(0, 120));
 }
 ```
 
-The query string is a [DQL (Diffbot Query Language)](https://docs.diffbot.com/reference/dql-quickstart) expression.
+The query string is a [DQL (Diffbot Query Language)](https://docs.diffbot.com/reference/dql-quickstart) expression. The retriever only supports `format: "json"` (the default), since documents are built from parsed entities.
 
 ## Shaping the output
 
@@ -157,7 +159,14 @@ for await (const doc of loader.lazyLoad()) {
 
 `DiffbotExtractTool` returns a structured `{ error, errorCode }` object when Diffbot reports an extraction failure (a 200 response carrying an `errorCode`), so an agent can react and try another URL instead of having to catch an exception. Auth and rate-limit failures still throw — those are infrastructure problems, not per-call signals.
 
-Both accept `extractOptions`, the SDK's `ExtractOptions` (`timeout`, `mode`, `fields`, `fallback`, `discussion`, `paging`, `useProxy`, `extra`, ...), applied to every call. `api` / `fmt` keep their `analyze` / `markdown` defaults. On the tool, `extractOptions` is fixed at construction and is not part of the agent-facing call schema — the agent only chooses the URL.
+Both accept `extractOptions`, the SDK's `ExtractOptions` (`timeout`, `mode`, `fields`, `fallback`, `discussion`, `paging`, `useProxy`, `extra`, ...), applied to every call. `api` / `fmt` keep their `analyze` / `markdown` defaults. On the tool, `extractOptions` is fixed at construction and is not part of the agent-facing call schema — the agent chooses `url`, `api` and `fmt`, within these limits:
+
+- `url` must be `http`, `https` or a bare host (which gets `https://`). Other schemes, embedded credentials and whitespace are rejected.
+- `api` must be one of `analyze`, `article`, `product`, `discussion`, `image`, `video`, `list`, `event`, `job` (exported as `EXTRACT_APIS`). To let the agent use your Custom APIs, name them in the tool's `customApis` option.
+- `fmt` is `markdown` or `text`.
+- `content` longer than `maxContentChars` (default 50,000) is cut, and the result carries `truncated: true`.
+
+The loader applies the same URL check, and takes any well-formed `api` name that isn't another endpoint such as `crawl`. One bad URL fails the whole load by default; pass `onError: "skip"`, or a `(url, error) => void` callback, to keep the other documents. Auth and rate-limit errors always throw.
 
 `DiffbotExtractLoader` implements `lazyLoad()` as well as `load()`. Prefer `lazyLoad()` for long URL lists: it yields each `Document` as its request finishes, instead of buffering the whole batch.
 
@@ -178,6 +187,8 @@ for await (const doc of loader.lazyLoad()) {
 ```
 
 The loader defaults `watch: true` into its `crawlOptions`, because without it the SDK emits a single `job_created` event and nothing else. Pass `crawlOptions: { watch: false, ... }` if you want to fire a job and walk away, and `eventMapper` to keep events the default mapper skips.
+
+The default watch mode has no time limit: it runs until Diffbot reports the job finished. For unattended jobs, use `download` mode below, which gives up after `maxWait`. Both modes accept a `signal` (an `AbortSignal`); it is checked before each poll and between watch events, so it can't interrupt a request already in flight. Stopping the loader does not stop the crawl job. Unless you set `crawlOptions.jobName`, each load gets its own job name.
 
 ### Non-watch mode: `crawlDownload`
 
@@ -200,7 +211,7 @@ const fresh = new DiffbotCrawlLoader({
 const existing = new DiffbotCrawlLoader({ client, download: { jobName: "my-finished-job" } });
 ```
 
-`download` options: `jobName` (reuse an existing job instead of creating one), `num` (only the N most recently processed URLs), `pollInterval` (ms, default 2000), `maxWait` (ms, default 600000 like the Python loader's `poll_timeout`; `Infinity` waits indefinitely) and `recordMapper` (`(record) => Document | null`; the default is exported as `defaultCrawlRecordMapper` and reads `content`, falling back to `text`). A job that finishes with a failure message throws a `JobError`. The record's echoed `token` is never copied into metadata.
+`download` options: `jobName` (reuse an existing job instead of creating one), `num` (only the N most recently processed URLs), `pollInterval` (ms, default 2000), `maxWait` (ms, default 600000 like the Python loader's `poll_timeout`; `Infinity` waits indefinitely) and `recordMapper` (`(record) => Document | null`; the default is exported as `defaultCrawlRecordMapper` and reads `content`, falling back to `text`). A job that finishes with a failure message throws a `JobError`. The record's echoed `token` is removed before any `recordMapper` sees it.
 
 ## ChatDiffbot
 
@@ -222,6 +233,8 @@ for await (const chunk of stream) {
 **Raise the client timeout for the RAG endpoint.** The SDK defaults to 30 seconds, which is generous for Extract or a DQL query but marginal for `ask` — answers routinely take 15–30 seconds and sometimes longer, so on the default the call intermittently aborts mid-answer. Give any client that drives `ChatDiffbot` or `DiffbotAskTool` a `timeout` in the two-minute range. This is the client-only design paying off: one field, set in one place, rather than a per-component knob.
 
 Streaming is native: the SDK's `ask` endpoint returns server-sent events and `ChatDiffbot` implements `_streamResponseChunks` directly, so tokens surface as they arrive. `invoke()` drains that same stream and aggregates it into one message — the streaming path is the only path.
+
+An empty answer throws, from both `ChatDiffbot` and `DiffbotAskTool`: the SDK drops stream lines it can't read, so a server-side error would otherwise look like a blank reply. (An answer cut off part-way can't yet be detected.) Messages are sent as text; image, audio, video and file blocks are rejected. A call's `signal` is checked between chunks.
 
 `ChatDiffbot` takes no model parameters. The `ask` endpoint pins its own model and does not expose temperature, max-tokens, or tool-calling knobs, so there is nothing to configure beyond the client. A `stop` sequence passed through call options is accepted and ignored.
 
@@ -256,6 +269,8 @@ const results = await tool.invoke({ text: "diffbot knowledge graph" });
 console.log(results.length);
 ```
 
+`numResults` is limited to 1–50 and `maxTokens` to 1 or more.
+
 ### DiffbotKnowledgeGraphTool
 
 Runs a DQL query against the Knowledge Graph from within an agent and returns the raw response object. (Use `DiffbotKnowledgeGraphRetriever` when you want `Document` output instead.)
@@ -270,6 +285,8 @@ const tool = new DiffbotKnowledgeGraphTool({ client });
 const body = await tool.invoke({ query: 'type:Organization name:"Diffbot"' });
 console.log(body.hits);
 ```
+
+`size` is limited to 1–100 and `from` to 0 or more. Two constructor options, which the agent can't change, keep the response small: `fields` (an allowlist of entity keys, as on the retriever; each hit becomes `{ score, entity }`) and `maxOutputChars` (default 100,000; whole hits are dropped from the end and `truncated: true` is set).
 
 The result offset is spelled `from` here. Python has to call it `from_` because `from` is a reserved keyword there; TypeScript has no such problem, so the SDK's own name survives.
 
@@ -292,7 +309,7 @@ console.log(result.entities);
 
 An agent that writes DQL from memory guesses field names, and a guessed field name returns zero results rather than an error — the worst possible failure mode, because it looks like a valid answer. Two tools exist to close that gap. The intended loop is **introspect (`DiffbotOntologyTool`) → probe (`DiffbotDQLProbeTool`) → run (`DiffbotKnowledgeGraphTool`) → refine**: discover the real type and field names, check that a candidate query matches a sane number of entities, only then pay for the full query, and narrow or widen based on what came back.
 
-`DiffbotOntologyTool` navigates the KG ontology — discover real entity types, field paths, taxonomy values, and enum values before querying. Ops mirror the SDK's ontology helpers: `types`, `composites`, `enums`, `taxonomies` list names; `fields` lists the fields of a type or composite; `taxonomy` and `enum` list a named taxonomy's or enum's values; `search` matches any name anywhere by regex.
+`DiffbotOntologyTool` navigates the KG ontology — discover real entity types, field paths, taxonomy values, and enum values before querying. Ops mirror the SDK's ontology helpers: `types`, `composites`, `enums`, `taxonomies` list names; `fields` lists the fields of a type or composite; `taxonomy` and `enum` list a named taxonomy's or enum's values; `search` matches any name anywhere.
 
 ```ts
 import { DiffbotClient, resolveTokenFromEnv } from "@diffbot/typescript";
@@ -324,9 +341,11 @@ function buildOntologyTool(env: { DIFFBOT_API_TOKEN: string; ONTOLOGY: KVNamespa
 
 See [Cloudflare Workers](#cloudflare-workers).
 
-Unknown type names and missing arguments come back as `{ error, hint }` objects rather than thrown exceptions, so an agent can correct itself and retry inside its own loop.
+Filter text (`search`, and `name` for `op: "search"`) is case-insensitive plain text, with optional `|`, a leading `^` and a trailing `$`, up to 100 characters. Other regex syntax is refused, because a model-written pattern could otherwise hang the process. Lists longer than `maxItems` (constructor option, default 200) are cut, with a final entry saying how many were left out.
 
-`DiffbotDQLProbeTool` probes query variants at `size: 0` (hit counts only, no entity data), so an agent can check selectivity — not zero, not millions — before committing to a full query. The variants run in parallel and results come back positionally aligned with the input.
+Unknown type names, missing arguments, unsupported patterns and empty results come back as `{ error, hint }` objects rather than thrown exceptions, so an agent can correct itself and retry inside its own loop.
+
+`DiffbotDQLProbeTool` probes query variants at `size: 0` (hit counts only, no entity data), so an agent can check selectivity — not zero, not millions — before committing to a full query. The variants run in parallel and results come back positionally aligned with the input. A call takes at most 20 queries and 1–16 `workers`. A query Diffbot rejects comes back as `{ query, hits: null, error }` without affecting the others; auth and rate-limit errors throw.
 
 ```ts
 import { DiffbotClient, resolveTokenFromEnv } from "@diffbot/typescript";
@@ -358,7 +377,7 @@ const client = new DiffbotClient({ token: resolveTokenFromEnv() });
 const retriever = new DiffbotKnowledgeGraphRetriever({
   client,
   k: 5,
-  fields: ["id", "name", "homepageUri", "nbEmployees", "industries"],
+  fields: ["id", "name", "homepageUri", "nbEmployees", "categories"],
 });
 
 const prompt = ChatPromptTemplate.fromTemplate(
@@ -381,7 +400,7 @@ const chain = RunnableSequence.from([
 ]);
 
 console.log(
-  await chain.invoke('type:Organization location.city.name:"Boston" industries:"Biotech"'),
+  await chain.invoke('type:Organization location.city.name:"Boston" categories.name:"Biotechnology Companies"'),
 );
 ```
 
@@ -557,7 +576,7 @@ pnpm format      # prettier --write src tests
 pnpm build       # tsup — builds dist/
 ```
 
-Live tests hit the real Diffbot APIs and require a token:
+Live smoke tests make seven calls to the real Diffbot APIs and require a token:
 
 ```bash
 DIFFBOT_API_TOKEN=your-token pnpm test:live

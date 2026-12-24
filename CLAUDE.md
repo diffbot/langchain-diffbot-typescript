@@ -78,9 +78,13 @@ Both retrievers accept `fields` (metadata allowlist), `contentFields` (priority 
 An agent that writes DQL from memory guesses field names, and a guessed field name returns zero results rather than an error — a silent failure that looks like an answer. Two tools close that gap:
 
 - `DiffbotOntologyTool` — navigates the KG ontology via an SDK `OntologyStore` (`ontologyStore.load({ refresh })` → `Ontology`). Defaults to `new OntologyStore(client)`, an in-memory cache for the tool instance's lifetime — the promise-caching and rejection-clears-the-cache behavior this used to implement itself now lives in that class. Pass `ontologyStore: new KVOntologyStore(client, kv)` for a durable cache across instances (a Cloudflare Worker's recycled isolates, for example). Recoverable failures (unknown type, missing argument) are returned as `{ error, hint }` instead of thrown, so an agent can correct itself.
-- `DiffbotDQLProbeTool` — wraps `dqlParallel()` to probe query variants at `size: 0` (hit counts only), so an agent can check selectivity before committing.
+- `DiffbotDQLProbeTool` — probes query variants in parallel at `size: 0` (hit counts only), so an agent can check selectivity before committing. It runs its own small worker pool over `dql()` because `dqlParallel()` rejects the whole batch when one query is invalid.
 
 The intended agent loop is **introspect (ontology) → probe → run (`DiffbotKnowledgeGraphTool`) → refine**.
+
+### Model-supplied input is untrusted
+
+Tool arguments can be steered by text on a fetched page. Bound every number in the zod schema (reject, don't clamp), never pass a model string into a URL path or `new RegExp` unchecked (`assertExtractApi`, `toSafePattern`), and cap output size with a constructor option the model can't change.
 
 ### Admin / utility SDK functions are not wrapped
 
@@ -130,7 +134,7 @@ Run `pnpm lint`, `pnpm typecheck`, `pnpm test`, and `pnpm exec prettier --check 
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every push and PR: `pnpm lint` + `pnpm typecheck` once, then `pnpm test` and `pnpm build` across the Node 20 / 22 / 24 matrix. `.github/workflows/integration.yml` runs the live suite on push to `main`, on a twice-monthly drift schedule (1st and 15th at 14:17 UTC), and on `workflow_dispatch`. It does not run on `pull_request`, so the repo-level `DIFFBOT_API_TOKEN` secret is never exposed to fork PR code.
+`.github/workflows/ci.yml` runs on pushes to `main` and on PRs, fully offline: `pnpm lint` + `pnpm typecheck` + `prettier --check` once, `pnpm test` and `pnpm build` across the Node 20 / 22 / 24 matrix, `pnpm test` with `@langchain/core` at the peer floor, a type check of both examples, and the worker fixture dry-run. `.github/workflows/integration.yml` runs the live suite on push to `main`, on a twice-monthly drift schedule (1st and 15th at 14:17 UTC), and on `workflow_dispatch`. It does not run on `pull_request`, so the repo-level `DIFFBOT_API_TOKEN` secret is never exposed to fork PR code. It fails if that secret is missing. The live suite is one smoke file of seven calls; keep it that small.
 
 ## Releasing
 

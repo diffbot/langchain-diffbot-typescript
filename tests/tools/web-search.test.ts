@@ -63,3 +63,26 @@ describe("DiffbotWebSearchTool", () => {
     expect(await tool.invoke({ text: "anything" })).toEqual([]);
   });
 });
+
+describe("DiffbotWebSearchTool limits", () => {
+  it.each([{ numResults: 0 }, { numResults: 51 }, { maxTokens: 0 }])(
+    "rejects %j without sending anything",
+    async (input) => {
+      let calls = 0;
+      const tool = toolWith(() => {
+        calls += 1;
+        return jsonResponse({ search_results: [] });
+      });
+      await expect(tool.invoke({ text: "q", ...input })).rejects.toThrow(/schema/);
+      expect(calls).toBe(0);
+    },
+  );
+
+  it.each([{ numResults: 1 }, { numResults: 50 }, { maxTokens: 1 }])(
+    "accepts %j",
+    async (input) => {
+      const tool = toolWith(() => jsonResponse({ search_results: [] }));
+      await expect(tool.invoke({ text: "q", ...input })).resolves.toEqual([]);
+    },
+  );
+});

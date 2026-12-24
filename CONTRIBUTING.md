@@ -26,9 +26,11 @@ pnpm format        # prettier --write src tests
 pnpm build         # tsup — builds dist/
 ```
 
-Run these before opening a PR. CI (`.github/workflows/ci.yml`) runs `pnpm lint`
-and `pnpm typecheck` once (Node 22), `pnpm test` and `pnpm build` across the
-Node 20 / 22 / 24 matrix, and a `workers` job that builds `fixtures/worker/`
+Run these before opening a PR. CI (`.github/workflows/ci.yml`) runs `pnpm lint`,
+`pnpm typecheck` and `prettier --check` once (Node 22), `pnpm test` and
+`pnpm build` across the Node 20 / 22 / 24 matrix, `pnpm test` again with the
+lowest supported `@langchain/core`, `tsc --noEmit` over both examples, and a
+`workers` job that builds `fixtures/worker/`
 with `wrangler deploy --dry-run` to prove the package needs no Cloudflare
 compatibility flags.
 
@@ -48,7 +50,9 @@ pnpm exec vitest run                  # runs in workerd; see vitest.config.ts fo
 DIFFBOT_API_TOKEN=your-token pnpm test:live
 ```
 
-`test:live` hits the real Diffbot APIs and consumes real quota. In CI
+`test:live` hits the real Diffbot APIs and consumes real quota. It is a small
+smoke suite (`tests/live/smoke.live.test.ts`, seven calls); put detailed cases in
+the offline tests. It skips without a token, and CI fails instead of skipping. In CI
 (`.github/workflows/integration.yml`) it runs on push to `main`, on a
 twice-monthly drift schedule (1st and 15th), and via manual
 `workflow_dispatch` — never on `pull_request`. Fork PRs cannot push to

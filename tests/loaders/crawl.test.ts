@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import { CrawlEventType, DiffbotClient, type CrawlEvent } from "@diffbot/typescript";
 import { Document } from "@langchain/core/documents";
@@ -298,5 +299,78 @@ describe("DiffbotCrawlLoader download mode (non-watch crawlDownload)", () => {
       download: { jobName: "old-job" },
     }).load();
     expect(docs.map((d) => d.pageContent)).toEqual(["Body C"]);
+  });
+});
+
+describe("DiffbotCrawlLoader hardening", () => {
+  const done = (req: { url: string }) =>
+    req.url.endsWith("/data")
+      ? jsonResponse([{ pageUrl: "https://example.com/a", content: "A", token: "test-token" }])
+      : jsonResponse({ jobs: [{ jobStatus: { status: 9, message: "done" } }] });
+
+  it("does not serialize or inspect the token", () => {
+    const loader = new DiffbotCrawlLoader({ client: makeClient(done), site: "example.com" });
+    expect(JSON.stringify(loader)).not.toContain("test-token");
+    expect(inspect(loader, { depth: Infinity })).not.toContain("test-token");
+    expect(loader.client.token).toBe("test-token");
+  });
+
+  it("removes the token before a custom recordMapper sees the record", async () => {
+    const docs = await new DiffbotCrawlLoader({
+      client: makeClient(done),
+      download: {
+        jobName: "old-job",
+        recordMapper: (r) => new Document({ pageContent: "x", metadata: { ...r } }),
+      },
+    }).load();
+    expect(docs[0]!.metadata).not.toHaveProperty("token");
+  });
+
+  it("gives crawls started together different job names", async () => {
+    const names: string[] = [];
+    const db = makeClient((req) => {
+      names.push(req.params.get("name")!);
+      return jsonResponse({ jobs: [] });
+    });
+    const make = () =>
+      new DiffbotCrawlLoader({ client: db, site: "example.com", crawlOptions: { watch: false } });
+    await Promise.all([make().load(), make().load()]);
+    expect(names).toHaveLength(2);
+    expect(names[0]).not.toBe(names[1]);
+    for (const name of names) {
+      expect(name).toMatch(/^crawl-\d+-[0-9a-f]{4}$/);
+      expect(name.length).toBeLessThanOrEqual(30);
+    }
+  });
+
+  it.each([{ maxWait: NaN }, { maxWait: 0 }, { pollInterval: 0 }, { pollInterval: NaN }])(
+    "refuses download options %j",
+    (options) => {
+      expect(
+        () =>
+          new DiffbotCrawlLoader({
+            client: makeClient(done),
+            download: { jobName: "j", ...options },
+          }),
+      ).toThrow(/download\./);
+    },
+  );
+
+  it("stops polling once aborted", async () => {
+    let polls = 0;
+    const controller = new AbortController();
+    const db = makeClient(() => {
+      polls += 1;
+      controller.abort();
+      return jsonResponse({ jobs: [{ jobStatus: { status: 7 } }] });
+    });
+    await expect(
+      new DiffbotCrawlLoader({
+        client: db,
+        download: { jobName: "j", pollInterval: 1 },
+        signal: controller.signal,
+      }).load(),
+    ).rejects.toThrow(/abort/i);
+    expect(polls).toBe(1);
   });
 });

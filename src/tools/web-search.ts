@@ -9,9 +9,16 @@ const schema = z.object({
   numResults: z
     .number()
     .int()
+    .min(1)
+    .max(50)
     .optional()
-    .describe("Max results to return. Server default if unset."),
-  maxTokens: z.number().int().optional().describe("Optional total content-token cap."),
+    .describe("Max results to return (1-50). Server default if unset."),
+  maxTokens: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe("Optional total content-token cap (1 or more)."),
 });
 
 export interface DiffbotWebSearchToolFields extends ToolParams, DiffbotComponentFields {}

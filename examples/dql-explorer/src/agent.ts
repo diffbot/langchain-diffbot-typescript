@@ -9,7 +9,7 @@
 */
 
 import { z } from "zod/v3";
-import { APIError, type DiffbotClient } from "@diffbot/typescript";
+import { type DiffbotClient } from "@diffbot/typescript";
 import { DiffbotDQLProbeTool, DiffbotOntologyTool } from "@diffbot/langchain";
 import { createAgent, initChatModel, tool } from "langchain";
 
@@ -50,7 +50,7 @@ export const dqlPlanSchema = z.object({
 export type DQLPlan = z.infer<typeof dqlPlanSchema>;
 
 /*
-  Cap ontology list results. Full ontology dumps (every type, or every field of
+  Cap ontology list results below the tool's default. Full ontology dumps (every type, or every field of
   a big type) run thousands of tokens; re-sent each agent turn they pile up fast
   and trip per-minute input-token rate limits. Capping keeps the loop affordable;
   the agent is told to narrow with `search` when a result is truncated.
@@ -63,36 +63,25 @@ const inspectOntologySchema = z.object({
     .describe(
       "types/composites/enums/taxonomies list names; fields lists the fields of " +
         "a type or composite; taxonomy/enum list a named taxonomy's/enum's " +
-        "values; search matches any name anywhere in the ontology by regex.",
+        "values; search matches any name anywhere in the ontology.",
     ),
   name: z
     .string()
     .optional()
     .describe(
       'Target name for `fields` (e.g. "Organization", "Location"), `taxonomy` ' +
-        '(e.g. "OrganizationCategory"), or `enum` (e.g. "Language"); the regex ' +
-        "pattern for `search`. Unused by the list ops.",
+        '(e.g. "OrganizationCategory"), or `enum` (e.g. "Language"); the text ' +
+        "to match for `search`. Unused by the list ops.",
     ),
   search: z
     .string()
     .optional()
-    .describe("Optional regex to filter `fields` or `taxonomy` results."),
+    .describe("Optional plain text to filter results (`|`, leading `^`, trailing `$` allowed)."),
 });
 
 function buildInspectOntologyTool(ontologyTool: DiffbotOntologyTool) {
   return tool(
-    async ({ op, name, search }) => {
-      const result = await ontologyTool.invoke({ op, name, search });
-      if (Array.isArray(result) && result.length > ONTOLOGY_MAX_ITEMS) {
-        const kept = result.slice(0, ONTOLOGY_MAX_ITEMS);
-        kept.push(
-          `... (${result.length - ONTOLOGY_MAX_ITEMS} more truncated — ` +
-            "pass a `search` regex to narrow this list)",
-        );
-        return kept;
-      }
-      return result;
-    },
+    async ({ op, name, search }) => ontologyTool.invoke({ op, name, search }),
     {
       name: "inspect_ontology",
       description:
@@ -100,45 +89,26 @@ function buildInspectOntologyTool(ontologyTool: DiffbotOntologyTool) {
         "Call this BEFORE guessing field names or column paths. Ops: `types` / " +
         "`composites` / `enums` / `taxonomies` — list available names. `fields` — " +
         'fields of a type or composite; pass `name` (e.g. "Organization", ' +
-        '"Location"). Optionally pass `search` (regex) to filter. `taxonomy` — ' +
+        '"Location"). Optionally pass `search` (plain text) to filter. `taxonomy` — ' +
         'values of a taxonomy; pass `name` (e.g. "OrganizationCategory"), ' +
         'optionally `search`. `enum` — values of an enum; pass `name` (e.g. ' +
-        '"Language"). `search` — regex over every name in the ontology; pass ' +
-        "the pattern as `name`. Returns a list of strings, or `{error: ...}` if " +
+        '"Language"). `search` — match text against every name in the ontology; pass ' +
+        "it as `name`. Returns a list of strings, or `{error: ...}` if " +
         "the name was wrong (list the valid names with the matching list op, " +
         "then retry). Long results are capped; if you see a truncation marker, " +
-        "pass a `search` regex to narrow them.",
+        "pass `search` to narrow them.",
       schema: inspectOntologySchema,
     },
   );
 }
 
 const probeDqlSchema = z.object({
-  queries: z.array(z.string()).describe("DQL query variants to probe."),
+  queries: z.array(z.string()).max(20).describe("DQL query variants to probe (at most 20)."),
 });
 
 function buildProbeDqlTool(probeTool: DiffbotDQLProbeTool) {
   return tool(
-    async ({ queries }) => {
-      try {
-        return await probeTool.invoke({ queries });
-      } catch (exc) {
-        if (exc instanceof APIError) {
-          /*
-            One bad variant fails the whole batch. Surface the error so the
-            agent can fix the syntax and re-probe, rather than crashing the run.
-          */
-          return [
-            {
-              error:
-                `Diffbot rejected a query (${exc.statusCode}): ` +
-                `${exc.apiMessage ?? "syntax error"}. Fix the DQL and re-probe.`,
-            },
-          ];
-        }
-        throw exc;
-      }
-    },
+    async ({ queries }) => probeTool.invoke({ queries }),
     {
       name: "probe_dql",
       description:
@@ -147,9 +117,8 @@ function buildProbeDqlTool(probeTool: DiffbotDQLProbeTool) {
         "settling on it: if a variant returns 0 hits it's too narrow; if it " +
         "returns a huge number it's too broad. Pass several variants at once " +
         'to compare them in a single round-trip. Returns `[{query, hits}, ...]`. ' +
-        "If Diffbot rejects a variant (DQL syntax error), this returns an " +
-        "`error` instead of raising — read it, fix the offending variant, and " +
-        "probe again.",
+        "A variant Diffbot rejects (DQL syntax error) comes back with an " +
+        "`error` instead of `hits` — read it, fix that variant, and probe again.",
       schema: probeDqlSchema,
     },
   );
@@ -173,7 +142,7 @@ DQL syntax cheatsheet:
 - Filter by type: type:Organization, type:Person, type:Article
 - Exact match: name:"Diffbot"
 - Nested fields use dots: location.city.name:"Austin"
-- Combine filters with spaces (AND): type:Organization industries:"Robotics"
+- Combine filters with spaces (AND): type:Organization categories.name:"Robotics Companies"
 - Sort ascending with sortBy:<field>; sort descending with revSortBy:<field>
   (e.g. revSortBy:nbEmployees for the largest first). There is NO desc
   keyword — "sortBy:nbEmployees desc" is invalid.
@@ -217,7 +186,7 @@ export async function buildDqlAgent(client: DiffbotClient) {
   */
   const model = await initChatModel(DEFAULT_MODEL, { maxRetries: 1 });
 
-  const ontologyTool = new DiffbotOntologyTool({ client });
+  const ontologyTool = new DiffbotOntologyTool({ client, maxItems: ONTOLOGY_MAX_ITEMS });
   const probeTool = new DiffbotDQLProbeTool({ client });
 
   return createAgent({

@@ -24,7 +24,7 @@ export interface DiffbotKnowledgeGraphRetrieverFields
   filter?: string;
   /* Export spec for non-JSON formats. */
   exportspec?: string;
-  /* Response format. Defaults to `json`; other values return raw bytes. */
+  /* Response format. Only `json` (the default) is accepted: documents need parsed entities. */
   format?: ExportFormat;
   /* Extra query params merged into the DQL request. */
   extra?: Record<string, string>;
@@ -52,7 +52,7 @@ export interface DiffbotKnowledgeGraphRetrieverFields
   Retriever backed by the Diffbot Knowledge Graph DQL endpoint.
 
   The query passed to `invoke` is a DQL expression, e.g.
-  `type:Organization industries:"Artificial Intelligence"`.
+  `type:Organization categories.name:"Artificial Intelligence Software"`.
   See https://docs.diffbot.com/reference/dql-quickstart.
 
   Build a `DiffbotClient` and pass it in; one client can be shared across many
@@ -84,6 +84,12 @@ export class DiffbotKnowledgeGraphRetriever extends BaseRetriever {
     this.filter = fields.filter;
     this.exportspec = fields.exportspec;
     this.format = fields.format ?? "json";
+    /* Checked here so that an unusable format never costs a billed query. */
+    if (this.format !== "json") {
+      throw new Error(
+        `DiffbotKnowledgeGraphRetriever only supports \`format: "json"\`, got "${this.format}".`,
+      );
+    }
     this.extra = fields.extra;
     this.fields = fields.fields;
     this.contentFields = fields.contentFields ?? [...DEFAULT_KG_CONTENT_FIELDS];
@@ -95,22 +101,13 @@ export class DiffbotKnowledgeGraphRetriever extends BaseRetriever {
       size: this.k,
       from: this.from,
       format: this.format,
-      /*
-        `format` is only a wire param — the SDK decides whether to parse the
-        body by `raw` alone. Without this, a non-JSON format would blow up
-        inside the SDK's JSON.parse instead of reaching the directed error
-        below, so ask for raw bytes whenever we are not expecting JSON.
-      */
-      raw: this.format !== "json",
       ...(this.filter !== undefined ? { filter: this.filter } : {}),
       ...(this.exportspec !== undefined ? { exportspec: this.exportspec } : {}),
       ...(this.extra !== undefined ? { extra: this.extra } : {}),
     });
 
     if (body instanceof Uint8Array || typeof body !== "object" || body === null) {
-      throw new TypeError(
-        "DQL returned a non-JSON body; set `format: 'json'` to use this retriever.",
-      );
+      throw new TypeError("DQL returned a non-JSON body.");
     }
 
     const data = Array.isArray(body.data) ? (body.data as JsonObject[]) : [];
