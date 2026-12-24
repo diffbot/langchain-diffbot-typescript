@@ -62,6 +62,7 @@ export {
   dictToDocument,
   resolveK,
   shapeExtractResponse,
+  EXTRACT_APIS,
   DEFAULT_KG_CONTENT_FIELDS,
   DEFAULT_WEB_CONTENT_FIELDS,
   type DictToDocumentOptions,

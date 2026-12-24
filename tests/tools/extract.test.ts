@@ -1,6 +1,7 @@
 import { DiffbotClient } from "@diffbot/typescript";
 import { describe, expect, it } from "vitest";
-import { DiffbotExtractTool } from "../../src/tools/extract.js";
+import { EXTRACT_APIS } from "../../src/base.js";
+import { DiffbotExtractTool, type DiffbotExtractToolFields } from "../../src/tools/extract.js";
 import { createMockFetch, jsonResponse, type MockHandler } from "../helpers/mock-fetch.js";
 
 function toolWith(handler: MockHandler): DiffbotExtractTool {
@@ -85,7 +86,7 @@ describe("DiffbotExtractTool", () => {
       return jsonResponse({ objects: [{ text: "Body." }] });
     });
 
-    await tool.invoke({ url: "https://example.com", api: "article", fmt: "json" });
+    await tool.invoke({ url: "https://example.com", api: "article", fmt: "text" });
   });
 
   it("returns a structured error on extraction failure instead of throwing", async () => {
@@ -126,5 +127,106 @@ describe("DiffbotExtractTool", () => {
     await expect(tool.invoke({ url: "https://example.com" })).resolves.toMatchObject({
       content: "Body.",
     });
+  });
+});
+
+describe("DiffbotExtractTool input checks", () => {
+  function counting(fields: Partial<DiffbotExtractToolFields> = {}) {
+    const requests: Array<{ url: string; params: URLSearchParams }> = [];
+    const tool = new DiffbotExtractTool({
+      ...fields,
+      client: new DiffbotClient({
+        token: "test-token",
+        fetch: createMockFetch((req) => {
+          requests.push(req);
+          return jsonResponse({ objects: [{ text: "Body." }] });
+        }),
+      }),
+    });
+    return { tool, requests };
+  }
+
+  it.each([
+    "../v4/account",
+    "%2e%2e/v4/account",
+    "..\\v4\\account",
+    "crawl?name=job1&delete=1&x=",
+    "crawl",
+    "bulk",
+    "",
+    "analyze#",
+  ])("rejects api %j without sending anything", async (api) => {
+    const { tool, requests } = counting();
+    await expect(tool.invoke({ url: "https://example.com", api })).rejects.toThrow(/schema/);
+    expect(requests).toHaveLength(0);
+  });
+
+  it.each([...EXTRACT_APIS])("accepts the built-in api %s", async (api) => {
+    const { tool, requests } = counting();
+    await tool.invoke({ url: "https://example.com", api });
+    expect(requests[0]!.url).toBe(`https://api.diffbot.com/v3/${api}`);
+  });
+
+  it("accepts a developer's custom api name", async () => {
+    const { tool, requests } = counting({ customApis: ["my-recipes"] });
+    await tool.invoke({ url: "https://example.com", api: "my-recipes" });
+    expect(requests[0]!.url).toBe("https://api.diffbot.com/v3/my-recipes");
+  });
+
+  it.each(["Crawl", "account", "a/b", "x".repeat(101)])("refuses customApis [%j]", (name) => {
+    expect(() => counting({ customApis: [name] })).toThrow(/Invalid extract `api`/);
+  });
+
+  it.each([
+    "",
+    "   ",
+    "file:///etc/passwd",
+    "file:/etc/passwd",
+    "httpx://foo",
+    "mailto:a@example.com",
+    "javascript:alert(1)",
+    "//example.com",
+    "https://user:pass@example.com",
+    "user@example.com",
+    "exa mple.com",
+  ])("rejects the URL %j without sending anything", async (url) => {
+    const { tool, requests } = counting();
+    await expect(tool.invoke({ url })).rejects.toThrow(/Invalid URL/);
+    expect(requests).toHaveLength(0);
+  });
+
+  it.each([
+    ["example.com", "https://example.com"],
+    ["  example.com/a  ", "https://example.com/a"],
+    ["example.com:8080/a", "https://example.com:8080/a"],
+    ["httpbin.org/get", "https://httpbin.org/get"],
+    ["HTTP://example.com", "http://example.com"],
+    ["example.com/r?u=https://other.example", "https://example.com/r?u=https://other.example"],
+  ])("sends %j as %j", async (url, sent) => {
+    const { tool, requests } = counting();
+    await tool.invoke({ url });
+    expect(requests[0]!.params.get("url")).toBe(sent);
+  });
+
+  it("rejects an unknown fmt", async () => {
+    const { tool, requests } = counting();
+    await expect(
+      tool.invoke({ url: "https://example.com", fmt: "Markdown" as "markdown" }),
+    ).rejects.toThrow(/schema/);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("cuts content past maxContentChars and says so", async () => {
+    const { tool } = counting({ maxContentChars: 3 });
+    await expect(tool.invoke({ url: "https://example.com" })).resolves.toMatchObject({
+      content: "Bod",
+      truncated: true,
+    });
+  });
+
+  it("caps content at 50000 characters by default without splitting a surrogate pair", async () => {
+    const tool = toolWith(() => jsonResponse({ objects: [{ text: "a".repeat(49_999) + "😀" }] }));
+    const out = await tool.invoke({ url: "https://example.com" });
+    expect(out).toMatchObject({ content: "a".repeat(49_999), truncated: true });
   });
 });

@@ -87,3 +87,50 @@ describe("DiffbotDQLProbeTool", () => {
     expect(calls).toBe(0);
   });
 });
+
+describe("DiffbotDQLProbeTool limits and errors", () => {
+  const queries = (n: number) => Array.from({ length: n }, (_, i) => `q${i}`);
+
+  it.each([
+    { queries: queries(21) },
+    { queries: ["q"], workers: 0 },
+    { queries: ["q"], workers: 17 },
+  ])("rejects out-of-range input without sending anything", async (input) => {
+    let calls = 0;
+    const db = makeClient(() => {
+      calls += 1;
+      return jsonResponse({ hits: 1 });
+    });
+    await expect(new DiffbotDQLProbeTool({ client: db }).invoke(input)).rejects.toThrow(/schema/);
+    expect(calls).toBe(0);
+  });
+
+  it("accepts the limits themselves", async () => {
+    const db = makeClient(() => jsonResponse({ hits: 1 }));
+    const tool = new DiffbotDQLProbeTool({ client: db });
+    await expect(tool.invoke({ queries: queries(20), workers: 16 })).resolves.toHaveLength(20);
+  });
+
+  it("reports a rejected query and keeps the other counts", async () => {
+    const db = makeClient((req) =>
+      req.json?.query === "bad"
+        ? jsonResponse({ message: "syntax error" }, 400)
+        : jsonResponse({ hits: 7 }),
+    );
+    const out = await new DiffbotDQLProbeTool({ client: db }).invoke({
+      queries: ["a", "bad", "c"],
+    });
+    expect(out).toEqual([
+      { query: "a", hits: 7 },
+      { query: "bad", hits: null, error: expect.stringContaining("syntax error") },
+      { query: "c", hits: 7 },
+    ]);
+  });
+
+  it("still throws on an auth error", async () => {
+    const db = makeClient(() => jsonResponse({ message: "bad token" }, 401));
+    await expect(
+      new DiffbotDQLProbeTool({ client: db }).invoke({ queries: ["a"] }),
+    ).rejects.toThrow(/401/);
+  });
+});

@@ -17,8 +17,11 @@ jobs:
   lint:
     name: lint + typecheck
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -27,16 +30,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm exec prettier --check src tests
 
   test:
     name: unit tests (node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         node-version: [20, 22, 24]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -46,11 +53,53 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
+  peer-floor:
+    name: unit tests (lowest supported @langchain/core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Keep in step with the `@langchain/core` peer range in package.json.
+      - run: pnpm add -D @langchain/core@1.2.1
+      - run: pnpm test
+
+  examples:
+    name: typecheck examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The examples resolve @diffbot/langchain through dist/.
+      - run: pnpm build
+      - run: pnpm install --frozen-lockfile && pnpm exec tsc --noEmit
+        working-directory: examples/company-research
+      - run: pnpm install --frozen-lockfile && pnpm exec tsc --noEmit
+        working-directory: examples/dql-explorer
+
   workers:
     name: cloudflare worker fixture
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
