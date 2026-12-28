@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Node.js >= 20 (see `engines.node` in `package.json`)
+- Node.js >= 22 (see `engines.node` in `package.json`)
 - [pnpm](https://pnpm.io/)
 
 Node.js is required to build and install this package. At runtime it isn't
@@ -28,7 +28,7 @@ pnpm build         # tsup — builds dist/
 
 Run these before opening a PR. CI (`.github/workflows/ci.yml`) runs `pnpm lint`,
 `pnpm typecheck` and `prettier --check` once (Node 22), `pnpm test` and
-`pnpm build` across the Node 20 / 22 / 24 matrix, `pnpm test` again with the
+`pnpm build` across the Node 22 / 24 / 26 matrix, `pnpm test` again with the
 lowest supported `@langchain/core`, `tsc --noEmit` over both examples, and a
 `workers` job that builds `fixtures/worker/`
 with `wrangler deploy --dry-run` to prove the package needs no Cloudflare

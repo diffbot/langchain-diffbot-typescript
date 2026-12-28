@@ -24,7 +24,7 @@ name: Release
 # from the "## [1.2.0-rc.0]" CHANGELOG section if there is one, otherwise from the
 # base version's "## [1.2.0]" section.
 #
-# Repo-specific: gates run once on Node 22 (the 20/22/24 matrix stays in ci.yml)
+# Repo-specific: gates run once on Node 22 (the 22/24/26 matrix stays in ci.yml)
 # and build a `package` artifact (dist/, package.json, README, LICENSE) that the
 # publish job publishes as-is and the GitHub Release attaches dist/* from. The
 # worker fixture job runs only the wrangler dry-run, like ci.yml: its vitest suite
