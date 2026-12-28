@@ -7,14 +7,22 @@
 */
 
 import {
+  AuthError,
   extract,
+  RateLimitError,
   type DiffbotClient,
   type ExtractOptions,
   type JsonObject,
 } from "@diffbot/typescript";
 import { BaseDocumentLoader } from "@langchain/core/document_loaders/base";
 import { Document } from "@langchain/core/documents";
-import { assertClient, shapeExtractResponse, type DiffbotComponentFields } from "../base.js";
+import {
+  assertClient,
+  assertExtractApi,
+  normalizeExtractUrl,
+  shapeExtractResponse,
+  type DiffbotComponentFields,
+} from "../base.js";
 
 /* `(url, rawResponse) -> Document`. */
 export type ExtractDocumentMapper = (url: string, raw: JsonObject) => Document;
@@ -44,6 +52,14 @@ export interface DiffbotExtractLoaderFields extends DiffbotComponentFields {
   extractOptions?: ExtractOptions;
   /* Optional `(url, rawResponse) -> Document` override. */
   documentMapper?: ExtractDocumentMapper;
+  /*
+    What to do when a URL is invalid or can't be extracted: `throw` (the
+    default), `skip` it, or call a function and then skip it. Auth and rate-limit
+    errors always throw, since every remaining URL would fail the same way.
+  */
+  onError?: "throw" | "skip" | ((url: string, error: unknown) => void);
+  /* Stops the load before the next URL once aborted. */
+  signal?: AbortSignal;
 }
 
 /*
@@ -62,21 +78,30 @@ export class DiffbotExtractLoader extends BaseDocumentLoader {
 
   lc_namespace = ["langchain", "document_loaders", "diffbot"];
 
-  client: DiffbotClient;
+  client!: DiffbotClient;
   urls: string[];
   api: string;
   fmt: string;
   extractOptions?: ExtractOptions;
   documentMapper?: ExtractDocumentMapper;
+  onError: NonNullable<DiffbotExtractLoaderFields["onError"]>;
+  signal?: AbortSignal;
 
   constructor(fields: DiffbotExtractLoaderFields) {
     super();
-    this.client = assertClient(fields.client);
+    /* Non-enumerable: the client holds the token, and loaders get logged. */
+    Object.defineProperty(this, "client", {
+      value: assertClient(fields.client),
+      enumerable: false,
+      writable: true,
+    });
     this.urls = fields.urls;
-    this.api = fields.api ?? "analyze";
+    this.api = assertExtractApi(fields.api ?? "analyze");
     this.fmt = fields.fmt ?? "markdown";
     this.extractOptions = fields.extractOptions;
     this.documentMapper = fields.documentMapper;
+    this.onError = fields.onError ?? "throw";
+    this.signal = fields.signal;
   }
 
   private toDoc(url: string, raw: JsonObject): Document {
@@ -93,7 +118,18 @@ export class DiffbotExtractLoader extends BaseDocumentLoader {
   */
   async *lazyLoad(): AsyncGenerator<Document> {
     for (const url of this.urls) {
-      const raw = await extract(this.client, url, this.api, this.fmt, this.extractOptions);
+      this.signal?.throwIfAborted();
+      let raw: JsonObject;
+      try {
+        const target = normalizeExtractUrl(url);
+        raw = await extract(this.client, target, this.api, this.fmt, this.extractOptions);
+      } catch (e) {
+        if (this.onError === "throw" || e instanceof AuthError || e instanceof RateLimitError) {
+          throw e;
+        }
+        if (typeof this.onError === "function") this.onError(url, e);
+        continue;
+      }
       yield this.toDoc(url, raw);
     }
   }

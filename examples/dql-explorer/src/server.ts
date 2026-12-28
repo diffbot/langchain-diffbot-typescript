@@ -60,7 +60,8 @@ function getAgent() {
   return agentPromise;
 }
 
-const kgTool = new DiffbotKnowledgeGraphTool({ client });
+/* No output cap: these rows go to the browser, never into a model's context. */
+const kgTool = new DiffbotKnowledgeGraphTool({ client, maxOutputChars: Infinity });
 
 /*
   Diffbot's own RAG LLM. Unlike the DQL Builder's Anthropic agent, this needs no
@@ -133,6 +134,36 @@ function clamp(n: number, min: number, max: number): number {
 }
 
 const app = new Hono();
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function isLocalOrigin(origin: string): boolean {
+  try {
+    const { hostname } = new URL(origin);
+    return LOCAL_HOSTS.has(hostname) || hostname === process.env.DQL_EXPLORER_HOST;
+  } catch {
+    return false;
+  }
+}
+
+/*
+  Listening on 127.0.0.1 is not enough: any page open in the browser can POST
+  `text/plain` here without a preflight and spend your quota. Browsers always set
+  Origin on such a request.
+*/
+app.use("/api/*", async (c, next) => {
+  const origin = c.req.header("origin");
+  if (origin !== undefined && !isLocalOrigin(origin)) {
+    return c.json({ detail: "Cross-site requests are not allowed." }, 403);
+  }
+  await next();
+});
+
+/* Dates are interpolated into DQL, so only YYYY-MM-DD gets through. */
+function parseDate(value: unknown, fallback: string): string | null {
+  if (value === undefined || value === null || value === "") return fallback;
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+}
 
 app.post("/api/query", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -217,9 +248,11 @@ app.post("/api/dashboard", async (c) => {
     0,
     1_000_000,
   );
-  const dateFrom =
-    typeof body.date_from === "string" && body.date_from ? body.date_from : defaultFrom;
-  const dateTo = typeof body.date_to === "string" && body.date_to ? body.date_to : defaultTo;
+  const dateFrom = parseDate(body.date_from, defaultFrom);
+  const dateTo = parseDate(body.date_to, defaultTo);
+  if (dateFrom === null || dateTo === null) {
+    return c.json({ detail: "date_from and date_to must be YYYY-MM-DD." }, 400);
+  }
 
   return c.json(await buildDashboard(client, minEmployees, dateFrom, dateTo));
 });

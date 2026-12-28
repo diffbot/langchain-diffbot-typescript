@@ -55,11 +55,13 @@ describe("DiffbotAskTool", () => {
     expect(out).toBe("Diffbot was founded in 2008.");
   });
 
-  it("returns an empty string when the stream carries no content", async () => {
-    const db = makeClient(() => sseResponse("data: [DONE]\n"));
-    const out = await new DiffbotAskTool({ client: db }).invoke({
-      question: "anything?",
-    });
-    expect(out).toBe("");
+  it.each([
+    ["an empty stream", "data: [DONE]\n"],
+    ["an error-only stream", 'data: {"error": {"message": "boom"}}\n'],
+  ])("throws on %s instead of returning an empty answer", async (_label, body) => {
+    const db = makeClient(() => sseResponse(body));
+    await expect(
+      new DiffbotAskTool({ client: db }).invoke({ question: "anything?" }),
+    ).rejects.toThrow(/empty answer/);
   });
 });

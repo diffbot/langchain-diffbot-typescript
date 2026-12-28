@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { DiffbotClient, KVOntologyStore, type KVLike } from "@diffbot/typescript";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DiffbotClient, KVOntologyStore, Ontology, type KVLike } from "@diffbot/typescript";
 import { DiffbotOntologyTool } from "../../src/tools/ontology.js";
 import { createMockFetch, jsonResponse } from "../helpers/mock-fetch.js";
 
@@ -168,7 +168,7 @@ describe("DiffbotOntologyTool drill-down ops", () => {
     expect(fields).toEqual(["name: [String]", "location: [Location] [isComposite]"]);
   });
 
-  it("formats fields of a composite and filters them by regex", async () => {
+  it("formats fields of a composite and filters them", async () => {
     const { tool } = makeTool();
     expect(await tool.invoke({ op: "fields", name: "Location" })).toEqual([
       "city: [City] [isComposite]",
@@ -198,14 +198,16 @@ describe("DiffbotOntologyTool drill-down ops", () => {
     expect(await tool.invoke({ op: "enum", name: "Language" })).toEqual(["EN", "FR"]);
   });
 
-  it("matches names anywhere in the ontology by regex", async () => {
+  it("matches names anywhere in the ontology", async () => {
     const { tool } = makeTool();
-    /* `name` is the pattern for `search`, matched case-insensitively. */
+    /* `name` is the text for `search`, matched case-insensitively. */
     expect(await tool.invoke({ op: "search", name: "^tech" })).toEqual(["Technology"]);
     expect(await tool.invoke({ op: "search", name: "compan" })).toEqual([
       "Semiconductor Companies",
     ]);
-    expect(await tool.invoke({ op: "search", name: "nothing-matches-this" })).toEqual([]);
+    expect(await tool.invoke({ op: "search", name: "nothing-matches-this" })).toMatchObject({
+      error: "No matches",
+    });
   });
 });
 
@@ -243,7 +245,7 @@ describe("DiffbotOntologyTool recoverable errors", () => {
       ["fields", "op='fields' requires `name` (the entity type or composite)."],
       ["taxonomy", "op='taxonomy' requires `name` (the taxonomy)."],
       ["enum", "op='enum' requires `name` (the enum)."],
-      ["search", "op='search' requires `name` (the regex to match)."],
+      ["search", "op='search' requires `name` (the text to match)."],
     ];
     for (const [op, error] of cases) {
       /* Never thrown — the agent is expected to read the hint and retry. */
@@ -252,5 +254,59 @@ describe("DiffbotOntologyTool recoverable errors", () => {
         hint: HINT,
       });
     }
+  });
+});
+
+describe("DiffbotOntologyTool search patterns", () => {
+  /*
+    The pattern below must never reach `new RegExp(...).test`: if the guard
+    regressed it would hang the worker rather than fail. Spying with a stub keeps
+    the SDK's matchers from running it.
+  */
+  afterEach(() => vi.restoreAllMocks());
+
+  const EVIL = "(\\w+\\s?)+$X";
+
+  it("never hands an unsupported pattern to the SDK's matchers", async () => {
+    const findNamed = vi.spyOn(Ontology.prototype, "findNamed").mockReturnValue([]);
+    const taxonomy = vi.spyOn(Ontology.prototype, "taxonomyValues").mockReturnValue([]);
+    const filter = vi.spyOn(Ontology, "filterFields").mockReturnValue([]);
+    const { tool } = makeTool();
+
+    for (const input of [
+      { op: "search", name: EVIL },
+      { op: "taxonomy", name: "OrganizationCategory", search: EVIL },
+      { op: "fields", name: "Organization", search: EVIL },
+      { op: "types", search: EVIL },
+      { op: "search", name: "a".repeat(101) },
+    ] as const) {
+      const out = await tool.invoke(input);
+      expect(out).toHaveProperty("error", expect.stringContaining("Unsupported search pattern"));
+      expect(out).toHaveProperty("hint");
+    }
+    expect(findNamed).not.toHaveBeenCalled();
+    expect(taxonomy).not.toHaveBeenCalled();
+    expect(filter).not.toHaveBeenCalled();
+  });
+
+  it("still supports anchors and alternation", async () => {
+    const { tool } = makeTool();
+    expect(await tool.invoke({ op: "search", name: "semi|^tech" })).toEqual([
+      "Semiconductor Companies",
+      "Technology",
+    ]);
+    expect(await tool.invoke({ op: "types", search: "son$" })).toEqual(["Person"]);
+  });
+
+  it("cuts long lists at maxItems and counts the rest", async () => {
+    const client = new DiffbotClient({
+      token: "test-token",
+      fetch: createMockFetch(() => jsonResponse(FIXTURE_ONTOLOGY)),
+    });
+    const tool = new DiffbotOntologyTool({ client, maxItems: 1 });
+    expect(await tool.invoke({ op: "types" })).toEqual([
+      "Organization",
+      "... 1 more, narrow with `search`",
+    ]);
   });
 });

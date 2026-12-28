@@ -57,6 +57,13 @@ export class DiffbotAskTool extends StructuredTool<
     for await (const chunk of ask(this.client, [{ role: "user", content: question }])) {
       parts.push(chunk);
     }
-    return parts.join("");
+    const answer = parts.join("");
+    /* The SDK drops stream lines it can't read, so an error event looks like silence. */
+    if (!answer) {
+      throw new Error(
+        "Diffbot ask returned an empty answer; the stream may have carried an error.",
+      );
+    }
+    return answer;
   }
 }

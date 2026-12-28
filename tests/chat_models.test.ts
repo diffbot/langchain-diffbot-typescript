@@ -95,3 +95,53 @@ describe("ChatDiffbot message role mapping", () => {
     expect(payload.messages[1]!.content).toBe("tool output");
   });
 });
+
+describe("ChatDiffbot failure handling", () => {
+  it.each([
+    ["an empty stream", "data: [DONE]\n"],
+    ["an error-only stream", 'data: {"error": {"message": "boom"}}\n'],
+  ])("throws on %s", async (_label, body) => {
+    const llm = new ChatDiffbot({ client: makeClient(() => sseResponse(body)) });
+    await expect(llm.invoke("hi")).rejects.toThrow(/empty answer/);
+    await expect(async () => {
+      for await (const chunk of await llm.stream("hi")) void chunk;
+    }).rejects.toThrow(/empty answer/);
+  });
+
+  it("sends text content blocks as plain text", async () => {
+    let body: string | undefined;
+    const db = makeClient((req) => {
+      body = req.body;
+      return sseResponse(SSE_BODY);
+    });
+    await new ChatDiffbot({ client: db }).invoke([
+      new HumanMessage({ content: [{ type: "text", text: "hi" }] }),
+    ]);
+    expect(JSON.parse(body ?? "{}").messages).toEqual([{ role: "user", content: "hi" }]);
+  });
+
+  it.each(["image_url", "audio", "file"])("rejects a %s block without a request", async (type) => {
+    let calls = 0;
+    const db = makeClient(() => {
+      calls += 1;
+      return sseResponse(SSE_BODY);
+    });
+    await expect(
+      new ChatDiffbot({ client: db }).invoke([new HumanMessage({ content: [{ type }] })]),
+    ).rejects.toThrow(/only accepts text/);
+    expect(calls).toBe(0);
+  });
+
+  it("stops between chunks once the signal is aborted", async () => {
+    const controller = new AbortController();
+    const llm = new ChatDiffbot({ client: makeClient(() => sseResponse(SSE_BODY)) });
+    const seen: unknown[] = [];
+    await expect(async () => {
+      for await (const chunk of await llm.stream("hi", { signal: controller.signal })) {
+        seen.push(chunk.content);
+        controller.abort();
+      }
+    }).rejects.toThrow();
+    expect(seen).toHaveLength(1);
+  });
+});

@@ -1,8 +1,14 @@
+import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import { DiffbotClient, type JsonObject } from "@diffbot/typescript";
 import { Document } from "@langchain/core/documents";
 import { DiffbotExtractLoader } from "../../src/loaders/extract.js";
-import { createMockFetch, jsonResponse, type MockHandler } from "../helpers/mock-fetch.js";
+import {
+  createMockFetch,
+  jsonResponse,
+  type MockHandler,
+  type MockRequest,
+} from "../helpers/mock-fetch.js";
 
 const ANALYZE_URL = "https://api.diffbot.com/v3/analyze";
 
@@ -164,5 +170,89 @@ describe("DiffbotExtractLoader.lazyLoad", () => {
 
     await loader.load();
     expect(timeouts).toEqual(["7000", "7000"]);
+  });
+});
+
+describe("DiffbotExtractLoader hardening", () => {
+  const ok = () => jsonResponse({ objects: [{ text: "x" }] });
+  const URLS = ["https://example.com/a", "https://example.com/bad", "https://example.com/c"];
+  const failSecond = (req: MockRequest) =>
+    req.params.get("url")?.endsWith("/bad") ? jsonResponse({ errorCode: 500, error: "no" }) : ok();
+
+  it.each(["../v4/account", "crawl"])("rejects api %j in the constructor", (api) => {
+    expect(() => new DiffbotExtractLoader({ client: makeClient(ok), urls: [], api })).toThrow(
+      /Invalid extract `api`/,
+    );
+  });
+
+  it("accepts a custom api name", () => {
+    expect(
+      new DiffbotExtractLoader({ client: makeClient(ok), urls: [], api: "my-recipes" }).api,
+    ).toBe("my-recipes");
+  });
+
+  it("rejects a bad URL without sending anything", async () => {
+    let calls = 0;
+    const db = makeClient(() => {
+      calls += 1;
+      return ok();
+    });
+    await expect(
+      new DiffbotExtractLoader({ client: db, urls: ["file:///etc/passwd"] }).load(),
+    ).rejects.toThrow(/Invalid URL/);
+    expect(calls).toBe(0);
+  });
+
+  it("throws on a failed URL by default", async () => {
+    await expect(
+      new DiffbotExtractLoader({ client: makeClient(failSecond), urls: URLS }).load(),
+    ).rejects.toThrow(/extraction error/);
+  });
+
+  it("returns the other documents with onError: skip", async () => {
+    const docs = await new DiffbotExtractLoader({
+      client: makeClient(failSecond),
+      urls: [...URLS, "httpx://nope"],
+      onError: "skip",
+    }).load();
+    expect(docs.map((d) => d.metadata.url)).toEqual([URLS[0], URLS[2]]);
+  });
+
+  it("reports each failed URL to an onError function", async () => {
+    const failed: string[] = [];
+    await new DiffbotExtractLoader({
+      client: makeClient(failSecond),
+      urls: URLS,
+      onError: (url) => failed.push(url),
+    }).load();
+    expect(failed).toEqual([URLS[1]]);
+  });
+
+  it("throws on an auth error even with onError: skip", async () => {
+    const db = makeClient(() => jsonResponse({ message: "bad token" }, 401));
+    await expect(
+      new DiffbotExtractLoader({ client: db, urls: URLS, onError: "skip" }).load(),
+    ).rejects.toThrow(/401/);
+  });
+
+  it("stops before the next URL once aborted", async () => {
+    let calls = 0;
+    const controller = new AbortController();
+    const db = makeClient(() => {
+      calls += 1;
+      controller.abort();
+      return ok();
+    });
+    await expect(
+      new DiffbotExtractLoader({ client: db, urls: URLS, signal: controller.signal }).load(),
+    ).rejects.toThrow(/abort/i);
+    expect(calls).toBe(1);
+  });
+
+  it("does not serialize or inspect the token", () => {
+    const loader = new DiffbotExtractLoader({ client: makeClient(ok), urls: URLS });
+    expect(JSON.stringify(loader)).not.toContain("test-token");
+    expect(inspect(loader, { depth: Infinity })).not.toContain("test-token");
+    expect(loader.client.token).toBe("test-token");
   });
 });

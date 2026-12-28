@@ -1,6 +1,9 @@
 import { DiffbotClient } from "@diffbot/typescript";
 import { describe, expect, it } from "vitest";
-import { DiffbotKnowledgeGraphTool } from "../../src/tools/knowledge-graph.js";
+import {
+  DiffbotKnowledgeGraphTool,
+  type DiffbotKnowledgeGraphToolFields,
+} from "../../src/tools/knowledge-graph.js";
 import { createMockFetch, jsonResponse, type MockHandler } from "../helpers/mock-fetch.js";
 
 function toolWith(handler: MockHandler): DiffbotKnowledgeGraphTool {
@@ -54,5 +57,67 @@ describe("DiffbotKnowledgeGraphTool", () => {
     });
 
     await tool.invoke({ query: "type:Organization" });
+  });
+});
+
+describe("DiffbotKnowledgeGraphTool limits", () => {
+  it.each([{ size: 0 }, { size: 101 }, { from: -1 }])(
+    "rejects %j without sending anything",
+    async (input) => {
+      let calls = 0;
+      const tool = toolWith(() => {
+        calls += 1;
+        return jsonResponse({ data: [] });
+      });
+      await expect(tool.invoke({ query: "q", ...input })).rejects.toThrow(/schema/);
+      expect(calls).toBe(0);
+    },
+  );
+
+  it.each([{ size: 1 }, { size: 100 }, { from: 0 }])("accepts %j", async (input) => {
+    const tool = toolWith(() => jsonResponse({ data: [] }));
+    await expect(tool.invoke({ query: "q", ...input })).resolves.toEqual({ data: [] });
+  });
+
+  const hit = (id: string) => ({
+    score: 1,
+    entity: { id, name: id, blob: "x".repeat(400) },
+    entity_ctx: {},
+  });
+
+  function capped(fields: Partial<DiffbotKnowledgeGraphToolFields>, data: unknown[]) {
+    return new DiffbotKnowledgeGraphTool({
+      ...fields,
+      client: new DiffbotClient({
+        token: "test-token",
+        fetch: createMockFetch(() => jsonResponse({ hits: 3, data })),
+      }),
+    });
+  }
+
+  it("projects entities to `fields`, keeping the score", async () => {
+    const out = await capped({ fields: ["name"] }, [hit("E1"), { id: "E2", name: "flat" }]).invoke({
+      query: "q",
+    });
+    expect(out.data).toEqual([{ score: 1, entity: { name: "E1" } }, { entity: { name: "flat" } }]);
+  });
+
+  it("drops whole hits past maxOutputChars", async () => {
+    const out = await capped({ maxOutputChars: 1_000 }, [hit("E1"), hit("E2"), hit("E3")]).invoke({
+      query: "q",
+    });
+    expect(out).toEqual({ hits: 3, data: [hit("E1"), hit("E2")], truncated: true });
+    expect(JSON.stringify(out).length).toBeLessThanOrEqual(1_000);
+  });
+
+  it("caps at 100000 characters by default", async () => {
+    const data = Array.from({ length: 300 }, (_, i) => hit(`E${i}`));
+    const out = await capped({}, data).invoke({ query: "q" });
+    expect(out.truncated).toBe(true);
+    expect(JSON.stringify(out).length).toBeLessThanOrEqual(100_000);
+  });
+
+  it("rejects a nonsensical cap", () => {
+    expect(() => capped({ maxOutputChars: 0 }, [])).toThrow(/maxOutputChars/);
   });
 });

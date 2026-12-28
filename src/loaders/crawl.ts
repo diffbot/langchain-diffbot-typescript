@@ -112,7 +112,10 @@ export interface DiffbotCrawlDownloadOptions {
     wait indefinitely.
   */
   maxWait?: number;
-  /* Optional `(record) -> Document | null` override. Return null to skip. */
+  /*
+    Optional `(record) -> Document | null` override. Return null to skip. The
+    record's echoed `token` is removed before the mapper sees it.
+  */
   recordMapper?: CrawlRecordMapper;
 }
 
@@ -133,6 +136,11 @@ export interface DiffbotCrawlLoaderFields extends DiffbotComponentFields {
   crawlOptions?: CrawlOptions;
   /* Optional `(event) -> Document | null` override. Return null to skip. */
   eventMapper?: CrawlEventMapper;
+  /*
+    Stops the load once aborted: checked before the job is created, before each
+    status poll, and between watch events.
+  */
+  signal?: AbortSignal;
 }
 
 /*
@@ -151,18 +159,34 @@ export class DiffbotCrawlLoader extends BaseDocumentLoader {
 
   lc_namespace = ["langchain", "document_loaders", "diffbot"];
 
-  client: DiffbotClient;
+  client!: DiffbotClient;
   site?: string;
   download?: DiffbotCrawlDownloadOptions;
   crawlOptions: CrawlOptions;
   eventMapper?: CrawlEventMapper;
+  signal?: AbortSignal;
 
   constructor(fields: DiffbotCrawlLoaderFields) {
     super();
-    this.client = assertClient(fields.client);
+    /* Non-enumerable: the client holds the token, and loaders get logged. */
+    Object.defineProperty(this, "client", {
+      value: assertClient(fields.client),
+      enumerable: false,
+      writable: true,
+    });
     if (fields.site === undefined && fields.download?.jobName === undefined) {
       throw new Error(
         "DiffbotCrawlLoader needs `site`, or `download.jobName` for an existing job.",
+      );
+    }
+    const { pollInterval, maxWait } = fields.download ?? {};
+    if (pollInterval !== undefined && !(Number.isFinite(pollInterval) && pollInterval > 0)) {
+      throw new Error(`\`download.pollInterval\` must be a positive number, got ${pollInterval}.`);
+    }
+    /* `!(x > 0)` also catches NaN, which would otherwise never time out. */
+    if (maxWait !== undefined && !(maxWait > 0)) {
+      throw new Error(
+        `\`download.maxWait\` must be a positive number or Infinity, got ${maxWait}.`,
       );
     }
     this.site = fields.site;
@@ -172,6 +196,21 @@ export class DiffbotCrawlLoader extends BaseDocumentLoader {
       this.crawlOptions.watch = true;
     }
     this.eventMapper = fields.eventMapper;
+    this.signal = fields.signal;
+  }
+
+  /*
+    The SDK's default job name has one-second resolution, so two loaders started
+    together would share a job. The API limits names to 30 characters.
+  */
+  private newJobOptions(): CrawlOptions {
+    const suffix = Math.floor(Math.random() * 0x10000)
+      .toString(16)
+      .padStart(4, "0");
+    return {
+      ...this.crawlOptions,
+      jobName: this.crawlOptions.jobName ?? `crawl-${Math.floor(Date.now() / 1000)}-${suffix}`,
+    };
   }
 
   private mapEvent(event: CrawlEvent): Document | null {
@@ -188,7 +227,9 @@ export class DiffbotCrawlLoader extends BaseDocumentLoader {
       yield* this.lazyLoadDownload(this.download);
       return;
     }
-    for await (const event of crawl(this.client, this.site!, this.crawlOptions)) {
+    this.signal?.throwIfAborted();
+    for await (const event of crawl(this.client, this.site!, this.newJobOptions())) {
+      this.signal?.throwIfAborted();
       const doc = this.mapEvent(event);
       if (doc !== null) {
         yield doc;
@@ -200,8 +241,9 @@ export class DiffbotCrawlLoader extends BaseDocumentLoader {
     let jobName = opts.jobName;
     if (jobName === undefined) {
       /* `watch: false` always: polling is done here, not inside the SDK stream. */
+      this.signal?.throwIfAborted();
       for await (const event of crawl(this.client, this.site!, {
-        ...this.crawlOptions,
+        ...this.newJobOptions(),
         watch: false,
       })) {
         if (event.eventType === CrawlEventType.JobCreated) {
@@ -215,12 +257,15 @@ export class DiffbotCrawlLoader extends BaseDocumentLoader {
     }
     await this.waitForJob(jobName, opts);
 
+    this.signal?.throwIfAborted();
     const records = await crawlDownload(this.client, jobName, {
       ...(opts.num !== undefined ? { num: opts.num } : {}),
     });
     const mapper = opts.recordMapper ?? defaultCrawlRecordMapper;
     for (const record of records) {
-      const doc = mapper(record);
+      const safe = { ...record };
+      delete safe.token;
+      const doc = mapper(safe);
       if (doc !== null) {
         yield doc;
       }
@@ -237,6 +282,7 @@ export class DiffbotCrawlLoader extends BaseDocumentLoader {
     const maxWait = opts.maxWait ?? DEFAULT_DOWNLOAD_MAX_WAIT;
     const deadline = Date.now() + maxWait;
     for (;;) {
+      this.signal?.throwIfAborted();
       const job = await crawlGetJob(this.client, jobName);
       if (!job) {
         throw new JobError(jobName, "Crawler job not found");

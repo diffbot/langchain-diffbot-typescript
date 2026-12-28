@@ -92,6 +92,11 @@ pnpm build && pnpm start
 
 Override the backend host/port with `DQL_EXPLORER_HOST` / `DQL_EXPLORER_PORT`.
 
+`/api` rejects browser requests whose `Origin` is not local (`localhost`,
+`127.0.0.1`, `[::1]` or `DQL_EXPLORER_HOST`), so that other sites open in your
+browser can't spend your quota. To reach the app over a network, set
+`DQL_EXPLORER_HOST` to the address you browse to rather than `0.0.0.0`.
+
 ## API
 
 | Route                 | Body                                            | Returns                                                                                          |

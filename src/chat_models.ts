@@ -42,10 +42,29 @@ function toDiffbotMessages(messages: BaseMessage[]): ChatMessage[] {
         */
         role = "user";
     }
-    const content =
-      typeof message.content === "string" ? message.content : JSON.stringify(message.content);
-    return { role, content };
+    return { role, content: toText(message) };
   });
+}
+
+/* Content block types that carry something the text-only endpoint can't receive. */
+const UNSUPPORTED_BLOCKS = new Set([
+  "image",
+  "image_url",
+  "audio",
+  "input_audio",
+  "video",
+  "file",
+  "document",
+]);
+
+function toText(message: BaseMessage): string {
+  if (typeof message.content !== "string") {
+    const block = message.content.find((b) => UNSUPPORTED_BLOCKS.has(String(b.type)));
+    if (block) {
+      throw new Error(`ChatDiffbot only accepts text content, got a "${block.type}" block.`);
+    }
+  }
+  return message.text;
 }
 
 export interface ChatDiffbotFields extends BaseChatModelParams, DiffbotComponentFields {}
@@ -77,16 +96,27 @@ export class ChatDiffbot extends BaseChatModel {
 
   async *_streamResponseChunks(
     messages: BaseMessage[],
-    _options: this["ParsedCallOptions"],
+    options: this["ParsedCallOptions"],
     runManager?: CallbackManagerForLLMRun,
   ): AsyncGenerator<ChatGenerationChunk> {
     const payload = toDiffbotMessages(messages);
+    /* The SDK takes no AbortSignal, so cancellation is checked between chunks. */
+    options.signal?.throwIfAborted();
+    let empty = true;
     for await (const chunk of ask(this.client, payload)) {
+      options.signal?.throwIfAborted();
+      empty = false;
       await runManager?.handleLLMNewToken(chunk);
       yield new ChatGenerationChunk({
         message: new AIMessageChunk({ content: chunk }),
         text: chunk,
       });
+    }
+    /* The SDK drops stream lines it can't read, so an error event looks like silence. */
+    if (empty) {
+      throw new Error(
+        "Diffbot ask returned an empty answer; the stream may have carried an error.",
+      );
     }
   }
 

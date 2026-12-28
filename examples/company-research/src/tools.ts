@@ -42,7 +42,7 @@ const KG_FIELDS = [
   "name",
   "homepageUri",
   "nbEmployees",
-  "industries",
+  "categories",
   "location",
   "employments",
   "date",
@@ -124,10 +124,10 @@ export const inspectOntology = tool(
       "Call this BEFORE guessing field names. Ops: `types`/`composites`/`enums`/" +
       "`taxonomies` — list available names. `fields` — fields of a type or " +
       'composite; pass `name` (e.g. "Organization", "Location"). Optionally pass ' +
-      "`search` (regex) to filter. `taxonomy` — values of a taxonomy; pass `name` " +
+      "`search` (plain text) to filter. `taxonomy` — values of a taxonomy; pass `name` " +
       '(e.g. "OrganizationCategory"), optionally `search`. `enum` — values of an ' +
-      'enum; pass `name` (e.g. "Language"). `search` — regex over every name in ' +
-      "the ontology; pass the pattern as `name`. Returns a list of strings, or " +
+      'enum; pass `name` (e.g. "Language"). `search` — match text against every name in ' +
+      "the ontology; pass it as `name`. Returns a list of strings, or " +
       "`{error, hint}` if the name was wrong (list the valid names with the " +
       "matching list op, then retry).",
     schema: z.object({
@@ -135,7 +135,7 @@ export const inspectOntology = tool(
         .enum(["types", "composites", "enums", "taxonomies", "fields", "taxonomy", "enum", "search"])
         .describe("Which part of the ontology to inspect."),
       name: z.string().optional().describe("Target name for `fields`, `taxonomy`, or `enum`."),
-      search: z.string().optional().describe("Optional regex to filter `fields` or `taxonomy` results."),
+      search: z.string().optional().describe("Optional plain text to filter results."),
     }),
   },
 );
@@ -149,7 +149,7 @@ export const probeDql = tool(async ({ queries }) => getProbeTool().invoke({ quer
     "returns a huge number it's too broad. Pass several variants at once to " +
     'compare them in a single round-trip. Returns `[{"query": ..., "hits": N}, ...]`.',
   schema: z.object({
-    queries: z.array(z.string()).describe("DQL query variants to probe."),
+    queries: z.array(z.string()).max(20).describe("DQL query variants to probe (at most 20)."),
   }),
 });
 
@@ -181,16 +181,16 @@ export const searchKg = tool(
       '- Exact match: `name:"Diffbot"`\n' +
       "- Nested fields use dots: `location.city.name:\"Austin\"`\n" +
       "- Combine filters with spaces (AND): " +
-      '`type:Organization industries:"Robotics"`\n' +
+      '`type:Organization categories.name:"Robotics Companies"`\n' +
       "- Sort ascending with `sortBy:<field>`, descending with `revSortBy:<field>` " +
       "(e.g. `revSortBy:nbEmployees`). There is no `desc` keyword.\n\n" +
       "Examples:\n" +
-      '    - `type:Organization location.city.name:"Austin" industries:"Robotics"`\n' +
+      '    - `type:Organization location.city.name:"Austin" categories.name:"Robotics Companies"`\n' +
       '    - `type:Person employments.{employer.name:"Diffbot" isCurrent:true}`\n' +
       '    - `type:Article tags.label:"Artificial Intelligence" revSortBy:date`\n\n' +
       "Returns a list of entity objects. Each entity has `summary` " +
       "(description/summary text), `id`, `type`, `name`, and a few projected " +
-      "fields like `homepageUri`, `nbEmployees`, `industries`, `location`, " +
+      "fields like `homepageUri`, `nbEmployees`, `categories`, `location`, " +
       "`employments`, `date`. Other KG fields are intentionally omitted to keep " +
       "responses small — refine the DQL query if you need different information.",
     schema: z.object({

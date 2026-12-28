@@ -300,14 +300,25 @@ describe("DiffbotKnowledgeGraphRetriever request wiring", () => {
     expect(calls).toBe(4);
   });
 
+  it.each(["jsonl", "csv"] as const)(
+    "rejects format %s at construction without a query",
+    (format) => {
+      let calls = 0;
+      const db = makeClient(() => {
+        calls += 1;
+        return jsonResponse(SAMPLE_BODY);
+      });
+      expect(() => new DiffbotKnowledgeGraphRetriever({ client: db, format })).toThrow(
+        /only supports/,
+      );
+      expect(calls).toBe(0);
+    },
+  );
+
   it("throws when the endpoint returns a non-JSON-object body", async () => {
-    const db = makeClient((req) => {
-      expect(req.json?.format).toBe("csv");
-      /* A CSV export is not a JSON object, so the retriever refuses it. */
-      return jsonResponse("id,name\nE1,Acme AI");
-    });
+    const db = makeClient(() => jsonResponse("id,name\nE1,Acme AI"));
     await expect(
-      new DiffbotKnowledgeGraphRetriever({ client: db, format: "csv" }).invoke("type:Organization"),
+      new DiffbotKnowledgeGraphRetriever({ client: db }).invoke("type:Organization"),
     ).rejects.toThrow(/non-JSON body/);
   });
 });
