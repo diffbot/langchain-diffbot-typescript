@@ -62,7 +62,7 @@ API key beyond `DIFFBOT_API_TOKEN`.
   cd ../.. && pnpm install && pnpm build
   ```
 
-- [pnpm](https://pnpm.io/) and Node.js >= 20.
+- [pnpm](https://pnpm.io/) and Node.js >= 22.
 
 ## Run it
 

@@ -29,7 +29,7 @@ pnpm add @diffbot/langchain @langchain/core @diffbot/typescript
 
 `@diffbot/typescript` is a **peer dependency** too, for the same reason. This package never builds a client for you — you construct `DiffbotClient` yourself and hand it in (see below), so the SDK is something you import directly rather than an implementation detail hidden behind us. Making it a peer keeps exactly one copy of the SDK in your tree; as a plain dependency, installing your own alongside ours would resolve two.
 
-Requires **Node.js >= 20** to build and install. The package itself runs anywhere `fetch` exists, including Cloudflare Workers with no compatibility flags required — see [Cloudflare Workers](#cloudflare-workers).
+Requires **Node.js >= 22** to build and install. The package itself runs anywhere `fetch` exists, including Cloudflare Workers with no compatibility flags required — see [Cloudflare Workers](#cloudflare-workers).
 
 ## Authentication & clients
 
@@ -466,7 +466,7 @@ Two things differ from a Node setup, both because a Worker has no filesystem:
 - **Tokens come from `env`, not a credentials file.** `resolveTokenFromEnv(undefined, env)` reads `env.DIFFBOT_API_TOKEN`, then `process.env`. The credentials-file fallback (`resolveToken` from `@diffbot/typescript/node`) isn't importable in a Worker — Node-only code lives behind that subpath specifically so it's never in a Worker's bundle by accident.
 - **The ontology cache needs a durable backend.** Worker isolates are recycled between requests, so `DiffbotOntologyTool`'s default in-memory cache (`OntologyStore`) has a poor hit rate there. Pass a `KVNamespace` binding via `ontologyStore: new KVOntologyStore(client, env.ONTOLOGY)` — it satisfies the store's `KVLike` interface directly, with a lock against concurrent refresh stampedes and optional stale-while-revalidate. See `@diffbot/typescript`'s own README for the full `KVOntologyStore` options.
 
-`engines.node >= 20` in `package.json` describes the build/install toolchain, not the runtime — it doesn't gate Workers use.
+`engines.node >= 22` in `package.json` describes the build/install toolchain, not the runtime — it doesn't gate Workers use.
 
 ## Differences from the Python package
 

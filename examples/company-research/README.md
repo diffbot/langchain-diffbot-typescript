@@ -10,7 +10,7 @@ example from the Python `langchain-diffbot` package.
 
 ## Prerequisites
 
-- Node.js >= 20 and [pnpm](https://pnpm.io/).
+- Node.js >= 22 and [pnpm](https://pnpm.io/).
 - `DIFFBOT_API_TOKEN` and `ANTHROPIC_API_KEY` in the environment. Copy
   `../.env.example` to `../.env` and fill them in (the CLI loads `examples/.env`).
 - The parent package must be built: `@diffbot/langchain`'s entry points
