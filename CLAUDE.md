@@ -10,7 +10,7 @@ LangChain.js integration package for the Diffbot APIs (Knowledge Graph, Extract,
 - **Tool schemas**: `zod`, imported as `zod/v3` so the schemas keep working under both the zod 3 and zod 4 ranges the package allows.
 - **`@langchain/core` is a peer dependency**, not a dependency. LangChain does `instanceof` checks across package boundaries, and a second copy of `@langchain/core` in the tree silently breaks them. It stays a devDependency here so the repo can build and test.
 - **`@diffbot/typescript` is a direct dependency** — this package is a layer over it, not a re-implementation.
-- **Node >= 20**, ESM-first (`"type": "module"`, `moduleResolution: "bundler"`, `.js` extensions on relative imports).
+- **Node >= 22**, ESM-first (`"type": "module"`, `moduleResolution: "bundler"`, `.js` extensions on relative imports).
 
 ## Architectural decisions
 
@@ -134,7 +134,7 @@ Run `pnpm lint`, `pnpm typecheck`, `pnpm test`, and `pnpm exec prettier --check 
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on pushes to `main` and on PRs, fully offline: `pnpm lint` + `pnpm typecheck` + `prettier --check` once, `pnpm test` and `pnpm build` across the Node 20 / 22 / 24 matrix, `pnpm test` with `@langchain/core` at the peer floor, a type check of both examples, and the worker fixture dry-run. `.github/workflows/integration.yml` runs the live suite on push to `main`, on a twice-monthly drift schedule (1st and 15th at 14:17 UTC), and on `workflow_dispatch`. It does not run on `pull_request`, so the repo-level `DIFFBOT_API_TOKEN` secret is never exposed to fork PR code. It fails if that secret is missing. The live suite is one smoke file of seven calls; keep it that small.
+`.github/workflows/ci.yml` runs on pushes to `main` and on PRs, fully offline: `pnpm lint` + `pnpm typecheck` + `prettier --check` once, `pnpm test` and `pnpm build` across the Node 22 / 24 / 26 matrix, `pnpm test` with `@langchain/core` at the peer floor, a type check of both examples, and the worker fixture dry-run. `.github/workflows/integration.yml` runs the live suite on push to `main`, on a twice-monthly drift schedule (1st and 15th at 14:17 UTC), and on `workflow_dispatch`. It does not run on `pull_request`, so the repo-level `DIFFBOT_API_TOKEN` secret is never exposed to fork PR code. It fails if that secret is missing. The live suite is one smoke file of seven calls; keep it that small.
 
 ## Releasing
 
